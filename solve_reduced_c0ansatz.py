@@ -8,7 +8,6 @@ Model (g-parametrization, adaptation strength g in the v-equation):
     dv_i/dt       = -v_i - g w_i - sum_j c_ij J_ij tanh(v_j) + I_i + eta_i
     tau_w dw_i/dt =  v_i - w_i
 
-(Equivalent to the old b-model with g = 1/b, tau_w = tau_w_old / b.)
 The profile f_psi'(tau) is called F here (not g), since g is the adaptation
 strength.
 
