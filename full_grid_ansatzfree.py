@@ -5,14 +5,19 @@ Solves the DMFT self-consistency for the whole correlation function
 G_vv(tau) via Picard iteration in frequency space -- NOT the near-tau=0
 linear-kink ansatz.
 
+Model (g-parametrization, adaptation strength g in the v-equation):
+
+    dv_i/dt       = -v_i - g w_i - sum_j c_ij J_ij tanh(v_j) + I_i + eta_i
+    tau_w dw_i/dt =  v_i - w_i
+
 Governing equation (Fourier space, symbol omega):
 
-    G_vv~(omega) = d(omega) * [sigma_v**2 + (p*sigma_J)**2 * C_psipsi~(omega)] / D(omega)
+    G_vv~(omega) = d(omega) * [sigma_v**2 + p*sigma_J**2 * C_psipsi~(omega)] / D(omega)
 
-    D(omega) = tau_w**2*omega**4 + A2(tau_w,b)*omega**2 + A3(b)
-    d(omega) = b**2 + tau_w**2*omega**2
-    A2(tau_w,b) = b**2 - 2*tau_w + tau_w**2
-    A3(b) = (1+b)**2
+    D(omega) = tau_w**2*omega**4 + A2(tau_w,g)*omega**2 + A3(g)
+    d(omega) = 1 + tau_w**2*omega**2
+    A2(tau_w,g) = 1 - 2*g*tau_w + tau_w**2
+    A3(g) = (1+g)**2
 
 with C_psipsi(tau) = <tanh(v(t)) tanh(v(s))> for jointly Gaussian v(t), v(s)
 with variance c0=G_vv(0) and covariance G_vv(tau), computed exactly via 2D
@@ -23,16 +28,20 @@ linear/noise-driven response, then continued across the grid (each point
 warm-started from a converged neighbor's full G_vv(tau) profile) to make
 full-resolution coverage tractable.
 
-USAGE: just run this file. Progress is printed and checkpointed to CSV
+USAGE: just run this file (defaults below), or
+    python3 full_grid_ansatzfree.py [sigma_v] [g]
+Progress is printed and checkpointed to CSV
 after every tau_w row, so an interrupted run still leaves usable partial
 results (later rows will be NaN in that case -- check for NaNs before use).
 
-Estimated runtime at the default grid/settings: ~45-60 minutes on a
-normal laptop. Reduce N_TAU_FFT / N_ITER_COLD / N_ITER_WARM for a faster,
+Estimated runtime at the default grid/settings: ~1.5 hours on a normal
+laptop (the tau_w range is now [0, 4], 80 rows instead of 51). Reduce N_TAU_FFT / N_ITER_COLD / N_ITER_WARM for a faster,
 slightly less accurate run if needed (see SOLVER SETTINGS below); increase
 them and re-validate against direct simulation if you need higher accuracy.
 
-Outputs (saved to OUTPUT_DIR, set near the top of this file):
+Outputs (saved to a subfolder g_<g>_sigmav_<sigma_v> of OUTPUT_DIR, so runs
+with different parameters never overwrite each other; OUTPUT_DIR is chosen
+automatically as the first writable folder, see OUTPUT DIRECTORY below):
     c0_matrix.csv        -- self-consistent c0, rows=tau_w, cols=sigma_J
     fpsi_matrix.csv       -- f_psi'(c0; c0) at tau=0, same layout
     fpsi_tt_matrix.csv    -- d^2/dtau^2 f_psi'(G_vv(tau);c0) at tau=0,
@@ -44,29 +53,82 @@ Outputs (saved to OUTPUT_DIR, set near the top of this file):
     edge_matrix.csv       -- diagnostic: G_vv at the edge of the tau-window
                              (should be small; large values flag possible
                              periodization contamination -- see note below)
+    parameters.csv        -- g, p, sigma_v and solver settings of the run
 """
 
 import numpy as np
 import time
 import csv
 import os
+import sys
+import tempfile
 from numpy.polynomial.hermite_e import hermegauss
 
 # ======================================================================
-# OUTPUT DIRECTORY
+# PHYSICAL PARAMETERS (defaults; override with: python3 <file> sigma_v g)
 # ======================================================================
-OUTPUT_DIR = r"C:\Users\AlirezaGharahi\OneDrive - University of Lethbridge\Desktop\New folder (5)\Current\Self-consistent calculations"
-os.makedirs(OUTPUT_DIR, exist_ok=True)
+G_ADAPT = 1.25   # adaptation strength g (old b = 0.8 corresponds to g = 1/b = 1.25)
+p = 1.0
+sigma_v = 0.5
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        sigma_v = float(sys.argv[1])
+    if len(sys.argv) > 2:
+        G_ADAPT = float(sys.argv[2])
+
+# ======================================================================
+# OUTPUT DIRECTORY (automatic, always writable)
+# ======================================================================
+# Candidates are tried in order; the first folder that can actually be
+# written to is used:
+#   1. $SC_OUTPUT_DIR, if set
+#   2. the original OneDrive folder (only on Windows)
+#   3. "Self-consistent calculations" next to this script
+#   4. "Self-consistent calculations" in the home folder
+#   5. the current working directory
+#   6. the system temp folder (e.g. /tmp, cleared on reboot -- copy results out)
+# Results go to a subfolder named after g and sigma_v.
+WINDOWS_DIR = r"C:\Users\AlirezaGharahi\OneDrive - University of Lethbridge\Desktop\New folder (5)\Current\Self-consistent calculations"
+SUBDIR = "Self-consistent calculations"
+RUN_SUBDIR = f"g_{G_ADAPT:.3f}_sigmav_{sigma_v:.3f}"
+
+
+def _writable(folder):
+    try:
+        os.makedirs(folder, exist_ok=True)
+        probe = os.path.join(folder, ".write_test")
+        with open(probe, "w") as fh:
+            fh.write("ok")
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+def choose_output_dir():
+    candidates = []
+    if os.environ.get("SC_OUTPUT_DIR"):
+        candidates.append(os.environ["SC_OUTPUT_DIR"])
+    if os.name == "nt":
+        candidates.append(WINDOWS_DIR)
+    candidates += [os.path.join(os.path.dirname(os.path.abspath(__file__)), SUBDIR),
+                   os.path.join(os.path.expanduser("~"), SUBDIR),
+                   os.path.join(os.getcwd(), SUBDIR),
+                   os.path.join(tempfile.gettempdir(), SUBDIR)]
+    for cand in candidates:
+        folder = os.path.join(cand, RUN_SUBDIR)
+        if _writable(folder):
+            return folder
+        print(f"note: {folder!r} is not writable, trying the next location")
+    sys.exit("No writable output folder found (the disk may be mounted read-only). "
+             "Set SC_OUTPUT_DIR to a writable folder, e.g. a USB drive, and rerun.")
+
+
+OUTPUT_DIR = None   # set in __main__
+
 
 def outpath(filename):
     return os.path.join(OUTPUT_DIR, filename)
-
-# ======================================================================
-# PHYSICAL PARAMETERS
-# ======================================================================
-b = 0.8
-p = 1.0
-sigma_v = 0.5
 
 # ======================================================================
 # GRID (matches Mathematica's Range[lower, upper, step] semantics)
@@ -75,12 +137,13 @@ def make_range(lower, upper, step):
     n = int(np.floor((upper - lower) / step + 1e-9)) + 1
     return lower + step * np.arange(n)
 
-TAU_W_VALS = make_range(0.001, 2.51, 0.05)     # 51 points
+TAU_W_VALS = make_range(0.001, 4.0, 0.05)      # 80 points, tau_w in [0, 4] (g-parametrization)
 SIGMA_J_VALS = make_range(0.001, 4.041, 0.04)  # 102 points
 
 # ======================================================================
 # SOLVER SETTINGS (validated against direct N=500 network simulation at
-# sigma_J=3, tau_w=1, sigma_v=0.5, b=0.8: c0 matched to within 0.24%)
+# sigma_J=3, tau_w=1, sigma_v=0.5, b=0.8 -- i.e. g=1.25, tau_w=1.25 in the
+# present parametrization: c0 matched to within 0.24%)
 # ======================================================================
 N_TAU_FFT = 2048     # tau-grid size (period T = N_TAU_FFT * D_TAU)
 D_TAU = 0.02          # tau-grid spacing -> T = 40.96 time units
@@ -144,12 +207,12 @@ def fpsi_prime(x, c0):
     return float(np.sum(w * integrand))
 
 
-def A2(tau_w, b):
-    return b**2 - 2 * tau_w + tau_w**2
+def A2(tau_w, g):
+    return 1 - 2 * g * tau_w + tau_w**2
 
 
-def A3(b):
-    return (1 + b) ** 2
+def A3(g):
+    return (1 + g) ** 2
 
 
 def fpsi_prime_tt(Gvv_full, c0, n_fit_points=8):
@@ -181,15 +244,15 @@ def picard_solve(sigma_J, tau_w, Gvv_full_init, n_iter):
     full array.
     """
     omega = 2 * np.pi * np.fft.fftfreq(N_TAU_FFT, d=D_TAU)
-    D = tau_w**2 * omega**4 + A2(tau_w, b) * omega**2 + A3(b)
-    d_op = b**2 + tau_w**2 * omega**2
+    D = tau_w**2 * omega**4 + A2(tau_w, G_ADAPT) * omega**2 + A3(G_ADAPT)
+    d_op = 1 + tau_w**2 * omega**2
 
     Gvv = Gvv_full_init.copy()
     for _ in range(n_iter):
         c0 = Gvv[0]
         Cpsipsi = fpsi(Gvv, c0)
         Cpsipsi_tilde = np.fft.fft(Cpsipsi) * D_TAU
-        Gvv_tilde_new = d_op * (sigma_v**2 + (p * sigma_J)**2 * Cpsipsi_tilde) / D
+        Gvv_tilde_new = d_op * (sigma_v**2 + p * sigma_J**2 * Cpsipsi_tilde) / D
         Gvv_new = np.real(np.fft.ifft(Gvv_tilde_new)) / D_TAU
         Gvv = DAMPING * Gvv_new + (1 - DAMPING) * Gvv
     return Gvv
@@ -219,11 +282,37 @@ def half_to_full(Gvv_half):
 # MAIN: sweep the grid with continuation, checkpointing after each row
 # ======================================================================
 if __name__ == "__main__":
+    OUTPUT_DIR = choose_output_dir()
+    if OUTPUT_DIR.startswith(os.path.join(tempfile.gettempdir(), SUBDIR)):
+        print("WARNING: writing to the temp folder; copy the results elsewhere before rebooting.")
+    print(f"writing results to {OUTPUT_DIR}")
+
+    def save_matrix(name, arr):
+        """Write one CSV; if the write fails (e.g. the disk turns read-only
+        mid-run), switch to the temp folder instead of crashing."""
+        global OUTPUT_DIR
+        try:
+            np.savetxt(outpath(name), arr, delimiter=",")
+        except OSError as e:
+            OUTPUT_DIR = os.path.join(tempfile.gettempdir(), SUBDIR, RUN_SUBDIR)
+            os.makedirs(OUTPUT_DIR, exist_ok=True)
+            print(f"WARNING: could not write {name} ({e}); switching to {OUTPUT_DIR}")
+            np.savetxt(outpath(name), arr, delimiter=",")
+
     n_tau, n_sig = len(TAU_W_VALS), len(SIGMA_J_VALS)
     print(f"Grid: {n_tau} tau_w x {n_sig} sigma_J = {n_tau * n_sig} points")
     print(f"tau_w: [{TAU_W_VALS[0]:.4f}, {TAU_W_VALS[-1]:.4f}], step ~0.05")
+    # axes and parameters first, so partial results are always interpretable
+    save_matrix("tau_w_values.csv", TAU_W_VALS)
+    save_matrix("sigma_J_values.csv", SIGMA_J_VALS)
+    with open(outpath("parameters.csv"), "w") as fh:
+        fh.write("name,value\n")
+        for k, v in [("g", G_ADAPT), ("p", p), ("sigma_v", sigma_v), ("N_TAU_FFT", N_TAU_FFT),
+                     ("D_TAU", D_TAU), ("N_ITER_COLD", N_ITER_COLD), ("N_ITER_WARM", N_ITER_WARM),
+                     ("DAMPING", DAMPING), ("N_HERMITE", N_HERMITE)]:
+            fh.write(f"{k},{v}\n")
     print(f"sigma_J: [{SIGMA_J_VALS[0]:.4f}, {SIGMA_J_VALS[-1]:.4f}], step ~0.04")
-    print(f"b={b}, p={p}, sigma_v={sigma_v}")
+    print(f"g={G_ADAPT}, p={p}, sigma_v={sigma_v}")
     print(f"Solver: N_TAU_FFT={N_TAU_FFT}, D_TAU={D_TAU}, "
           f"N_ITER_COLD={N_ITER_COLD}, N_ITER_WARM={N_ITER_WARM}, "
           f"DAMPING={DAMPING}\n")
@@ -264,13 +353,13 @@ if __name__ == "__main__":
               f"({elapsed:.1f}s elapsed, ~{eta:.1f}s remaining)")
 
         # checkpoint after every row, in case of interruption
-        np.savetxt(outpath("c0_matrix.csv"), c0_grid, delimiter=",")
-        np.savetxt(outpath("fpsi_matrix.csv"), fpsi_grid, delimiter=",")
-        np.savetxt(outpath("fpsi_tt_matrix.csv"), fpsi_tt_grid, delimiter=",")
-        np.savetxt(outpath("edge_matrix.csv"), edge_grid, delimiter=",")
+        save_matrix("c0_matrix.csv", c0_grid)
+        save_matrix("fpsi_matrix.csv", fpsi_grid)
+        save_matrix("fpsi_tt_matrix.csv", fpsi_tt_grid)
+        save_matrix("edge_matrix.csv", edge_grid)
 
-    np.savetxt(outpath("tau_w_values.csv"), TAU_W_VALS, delimiter=",")
-    np.savetxt(outpath("sigma_J_values.csv"), SIGMA_J_VALS, delimiter=",")
+    save_matrix("tau_w_values.csv", TAU_W_VALS)
+    save_matrix("sigma_J_values.csv", SIGMA_J_VALS)
 
     total_time = time.time() - t_start
     print(f"\nDone in {total_time:.1f}s ({total_time/60:.1f} min)")
