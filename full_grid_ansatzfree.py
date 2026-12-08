@@ -3,8 +3,7 @@ Ansatz-free c0(sigma_J, tau_w) and f_psi'(sigma_J, tau_w), full resolution.
 
 Solves the DMFT self-consistency for the whole correlation function
 G_vv(tau) via Picard iteration in frequency space -- NOT the near-tau=0
-linear-kink ansatz (which was checked against direct simulation and found
-to be off by ~40-90% at sigma_v=0.5; see conversation this was built in).
+linear-kink ansatz.
 
 Governing equation (Fourier space, symbol omega):
 
