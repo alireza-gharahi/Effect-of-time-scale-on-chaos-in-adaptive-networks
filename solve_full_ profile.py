@@ -8,9 +8,6 @@ Model (g-parametrization: adaptation strength g in the v-equation):
     dv_i/dt       = -v_i - g w_i - sum_j c_ij J_ij tanh(v_j) + I_i + eta_i
     tau_w dw_i/dt =  v_i - w_i
 
-(Equivalent to the old b-model via w_old = g w, with g = 1/b and
-tau_w = tau_w_old / b.)
-
 Method (no small-tau / constant-mode approximation anywhere):
   1. Solve the DMFT self-consistency for G_vv(tau) by damped Picard
      iteration in Fourier space, with C_psipsi(tau) evaluated by EXACT
